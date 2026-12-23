@@ -2,6 +2,7 @@
 import os
 import sqlite3
 import logging
+import asyncio
 from datetime import datetime
 
 from telegram import (
@@ -12,6 +13,7 @@ from telegram import (
     ReplyKeyboardMarkup,
     ReplyKeyboardRemove,
 )
+from telegram.error import RetryAfter, TelegramError
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -58,7 +60,6 @@ def init_db():
         )
     """)
 
-    # Eski bazaga telefon ustunini xavfsiz qo'shish
     cur.execute("PRAGMA table_info(users)")
     columns = [row[1] for row in cur.fetchall()]
 
@@ -126,6 +127,18 @@ def total_users():
     result = cur.fetchone()[0]
     con.close()
     return result
+
+
+def get_all_user_ids():
+    con = db()
+    cur = con.cursor()
+
+    cur.execute("SELECT user_id FROM users")
+    rows = cur.fetchall()
+
+    con.close()
+
+    return [row[0] for row in rows]
 
 
 def user_referrals(user_id):
@@ -263,6 +276,12 @@ def admin_keyboard():
                 "🏆 TOP-10",
                 callback_data="top"
             )
+        ],
+        [
+            InlineKeyboardButton(
+                "📢 BARCHA A'ZOLARGA XABAR",
+                callback_data="admin_broadcast"
+            )
         ]
     ])
 
@@ -311,7 +330,6 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception:
             logging.exception("Admin xabari yuborilmadi")
 
-    # Har 5 ta yangi referalda adminni xabardor qilish
     if is_new and referrer and ref_count:
         if ref_count % REQUIRED_REFERRALS == 0:
             try:
@@ -378,7 +396,6 @@ async def contact_handler(
     con.commit()
     con.close()
 
-    # Telefon raqami faqat foydalanuvchi o'zi ulashgandan keyin yuboriladi
     if ADMIN_ID:
         try:
             await context.bot.send_message(
@@ -647,6 +664,128 @@ async def admin_stats(query):
     )
 
 
+# ================= ADMIN XABAR YUBORISH =================
+
+async def start_broadcast(query, context):
+    if query.from_user.id != ADMIN_ID:
+        await query.answer("Ruxsat yo'q!", show_alert=True)
+        return
+
+    context.user_data["awaiting_broadcast"] = True
+
+    await query.edit_message_text(
+        "📢 BARCHA A'ZOLARGA XABAR\n\n"
+        f"👥 Jami a'zolar: {total_users()}\n\n"
+        "Yubormoqchi bo'lgan xabaringizni yozing.\n\n"
+        "Bekor qilish uchun quyidagi tugmani bosing.",
+        reply_markup=InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton(
+                    "❌ BEKOR QILISH",
+                    callback_data="broadcast_cancel"
+                )
+            ]
+        ])
+    )
+
+
+async def cancel_broadcast(query, context):
+    if query.from_user.id != ADMIN_ID:
+        await query.answer("Ruxsat yo'q!", show_alert=True)
+        return
+
+    context.user_data.pop("awaiting_broadcast", None)
+
+    await query.edit_message_text(
+        "❌ Xabar yuborish bekor qilindi.",
+        reply_markup=admin_keyboard()
+    )
+
+
+async def broadcast_message(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    user = update.effective_user
+
+    if not user or user.id != ADMIN_ID:
+        return
+
+    if not context.user_data.get("awaiting_broadcast"):
+        return
+
+    message_text = update.message.text.strip()
+
+    if not message_text:
+        await update.message.reply_text(
+            "Xabar bo'sh bo'lmasligi kerak. Qayta yozing."
+        )
+        return
+
+    if len(message_text) > 4096:
+        await update.message.reply_text(
+            "Xabar juda uzun. 4096 belgidan oshirmang."
+        )
+        return
+
+    context.user_data.pop("awaiting_broadcast", None)
+
+    user_ids = get_all_user_ids()
+
+    sent = 0
+    failed = 0
+
+    status_message = await update.message.reply_text(
+        "⏳ Xabar yuborish boshlandi...\n"
+        f"👥 Jami: {len(user_ids)}"
+    )
+
+    for user_id in user_ids:
+        try:
+            await context.bot.send_message(
+                chat_id=user_id,
+                text=message_text
+            )
+            sent += 1
+
+        except RetryAfter as error:
+            wait_time = error.retry_after
+
+            if hasattr(wait_time, "total_seconds"):
+                wait_time = wait_time.total_seconds()
+
+            await asyncio.sleep(float(wait_time) + 1)
+
+            try:
+                await context.bot.send_message(
+                    chat_id=user_id,
+                    text=message_text
+                )
+                sent += 1
+            except TelegramError:
+                failed += 1
+
+        except TelegramError:
+            failed += 1
+
+        except Exception:
+            failed += 1
+            logging.exception(
+                "Xabar yuborishda xato: %s", user_id
+            )
+
+        await asyncio.sleep(0.05)
+
+    await status_message.edit_text(
+        "✅ XABAR YUBORISH YAKUNLANDI!\n\n"
+        f"👥 Jami a'zolar: {len(user_ids)}\n"
+        f"🟢 Muvaffaqiyatli yuborildi: {sent}\n"
+        f"🔴 Yetib bormadi: {failed}\n\n"
+        "⚙️ ADMIN PANEL",
+        reply_markup=admin_keyboard()
+    )
+
+
 # ================= ADMIN TASDIQLASH =================
 
 async def reward_decision(query, context):
@@ -759,6 +898,12 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "admin_stats":
         await admin_stats(query)
 
+    elif data == "admin_broadcast":
+        await start_broadcast(query, context)
+
+    elif data == "broadcast_cancel":
+        await cancel_broadcast(query, context)
+
     elif data.startswith("approve_") or data.startswith("reject_"):
         await reward_decision(query, context)
 
@@ -768,6 +913,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
         return
+
+    context.user_data.pop("awaiting_broadcast", None)
 
     await update.message.reply_text(
         "⚙️ LINEMEGA ADMIN PANEL",
@@ -793,6 +940,13 @@ def main():
 
     app.add_handler(
         MessageHandler(filters.CONTACT, contact_handler)
+    )
+
+    app.add_handler(
+        MessageHandler(
+            filters.TEXT & ~filters.COMMAND,
+            broadcast_message
+        )
     )
 
     app.add_handler(
