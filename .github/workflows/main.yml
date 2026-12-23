@@ -10,13 +10,15 @@ on:
 jobs:
   run-bot:
     runs-on: ubuntu-latest
+    timeout-minutes: 350
 
     steps:
       - name: Kodlarni yuklash
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
+        continue-on-error: false
 
       - name: Python o'rnatish
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.11'
 
