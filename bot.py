@@ -53,9 +53,20 @@ def init_db():
             referrer INTEGER DEFAULT 0,
             referrals INTEGER DEFAULT 0,
             reward_claimed INTEGER DEFAULT 0,
-            created_at TEXT
+            created_at TEXT,
+            phone_number TEXT DEFAULT ''
         )
     """)
+
+    # Eski bazaga telefon ustunini xavfsiz qo'shish
+    cur.execute("PRAGMA table_info(users)")
+    columns = [row[1] for row in cur.fetchall()]
+
+    if "phone_number" not in columns:
+        cur.execute("""
+            ALTER TABLE users
+            ADD COLUMN phone_number TEXT DEFAULT ''
+        """)
 
     cur.execute("""
         CREATE TABLE IF NOT EXISTS reward_requests (
@@ -73,10 +84,39 @@ def init_db():
 def get_user(user_id):
     con = db()
     cur = con.cursor()
-    cur.execute("SELECT * FROM users WHERE user_id=?", (user_id,))
+    cur.execute(
+        "SELECT * FROM users WHERE user_id=?",
+        (user_id,)
+    )
     result = cur.fetchone()
     con.close()
     return result
+
+
+def get_user_info(user_id):
+    con = db()
+    cur = con.cursor()
+
+    cur.execute("""
+        SELECT username, full_name, phone_number, referrals
+        FROM users
+        WHERE user_id=?
+    """, (user_id,))
+
+    result = cur.fetchone()
+    con.close()
+
+    return result
+
+
+def username_text(username):
+    if username:
+        return "@" + username.lstrip("@")
+    return "Username yo'q"
+
+
+def phone_text(phone):
+    return phone if phone else "Hali ulashmagan"
 
 
 def total_users():
@@ -91,12 +131,15 @@ def total_users():
 def user_referrals(user_id):
     con = db()
     cur = con.cursor()
+
     cur.execute(
         "SELECT referrals FROM users WHERE user_id=?",
         (user_id,)
     )
+
     result = cur.fetchone()
     con.close()
+
     return result[0] if result else 0
 
 
@@ -112,6 +155,17 @@ def add_user(user, referrer=0):
     exists = cur.fetchone()
 
     if exists:
+        cur.execute("""
+            UPDATE users
+            SET username=?, full_name=?
+            WHERE user_id=?
+        """, (
+            user.username or "",
+            user.full_name,
+            user.id
+        ))
+
+        con.commit()
         con.close()
         return False, 0
 
@@ -120,9 +174,9 @@ def add_user(user, referrer=0):
 
     cur.execute("""
         INSERT INTO users
-        (user_id, username, full_name, referrer, referrals,
-         reward_claimed, created_at)
-        VALUES (?, ?, ?, ?, 0, 0, ?)
+        (user_id, username, full_name, referrer,
+         referrals, reward_claimed, created_at, phone_number)
+        VALUES (?, ?, ?, ?, 0, 0, ?, '')
     """, (
         user.id,
         user.username or "",
@@ -150,6 +204,7 @@ def add_user(user, referrer=0):
                 "SELECT referrals FROM users WHERE user_id=?",
                 (referrer,)
             )
+
             new_count = cur.fetchone()[0]
 
     con.commit()
@@ -245,7 +300,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 text=(
                     "🟢 YANGI FOYDALANUVCHI\n\n"
                     f"👤 Ismi: {user.full_name}\n"
+                    f"🔖 Username: {username_text(user.username)}\n"
                     f"🆔 Telegram ID: {user.id}\n"
+                    f"📱 Telefon: Hali ulashmagan\n"
                     f"🔗 Taklif qilgan ID: "
                     f"{referrer if referrer else 'Yo‘q'}\n"
                     f"👥 Jami foydalanuvchilar: {total_users()}"
@@ -258,19 +315,26 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if is_new and referrer and ref_count:
         if ref_count % REQUIRED_REFERRALS == 0:
             try:
-                await context.bot.send_message(
-                    chat_id=ADMIN_ID,
-                    text=(
-                        "🎉 REFERAL MARRASI!\n\n"
-                        f"🆔 Foydalanuvchi ID: {referrer}\n"
-                        f"👥 Referallar soni: {ref_count}\n"
-                        f"💰 Sovg'a: {REWARD:,} so'm"
+                info = get_user_info(referrer)
+
+                if info:
+                    username, full_name, phone, referrals = info
+
+                    await context.bot.send_message(
+                        chat_id=ADMIN_ID,
+                        text=(
+                            "🎉 REFERAL MARRASI!\n\n"
+                            f"👤 Ismi: {full_name}\n"
+                            f"🔖 Username: {username_text(username)}\n"
+                            f"🆔 Telegram ID: {referrer}\n"
+                            f"📱 Telefon: {phone_text(phone)}\n"
+                            f"👥 Referallar soni: {ref_count}\n"
+                            f"💰 Sovg'a: {REWARD:,} so'm"
+                        )
                     )
-                )
             except Exception:
                 logging.exception("Referal xabari yuborilmadi")
 
-    # Telefon raqami so'raladi, lekin bazaga yozilmaydi
     await update.message.reply_text(
         "💚 LINEMEGA\n\n"
         "Botdan foydalanishni boshlash uchun "
@@ -295,7 +359,41 @@ async def contact_handler(
         )
         return
 
-    # Telefon raqami saqlanmaydi va adminga yuborilmaydi.
+    phone = contact.phone_number
+
+    con = db()
+    cur = con.cursor()
+
+    cur.execute("""
+        UPDATE users
+        SET phone_number=?, username=?, full_name=?
+        WHERE user_id=?
+    """, (
+        phone,
+        user.username or "",
+        user.full_name,
+        user.id
+    ))
+
+    con.commit()
+    con.close()
+
+    # Telefon raqami faqat foydalanuvchi o'zi ulashgandan keyin yuboriladi
+    if ADMIN_ID:
+        try:
+            await context.bot.send_message(
+                chat_id=ADMIN_ID,
+                text=(
+                    "📱 FOYDALANUVCHI TELEFONINI ULASHDI\n\n"
+                    f"👤 Ismi: {user.full_name}\n"
+                    f"🔖 Username: {username_text(user.username)}\n"
+                    f"🆔 Telegram ID: {user.id}\n"
+                    f"📞 Telefon raqami: {phone}"
+                )
+            )
+        except Exception:
+            logging.exception("Telefon haqidagi admin xabari yuborilmadi")
+
     await update.message.reply_text(
         "💚 LINEMEGA GA XUSH KELIBSIZ!\n\n"
         f"👥 Jami foydalanuvchilar: {total_users():,}\n\n"
@@ -378,6 +476,7 @@ async def gift_handler(query, context):
         "SELECT reward_claimed FROM users WHERE user_id=?",
         (user_id,)
     )
+
     row = cur.fetchone()
 
     if not row:
@@ -386,6 +485,7 @@ async def gift_handler(query, context):
 
     if row[0]:
         con.close()
+
         await query.edit_message_text(
             "✅ Siz sovg'a uchun so'rov yuborgansiz yoki sovg'ani olgansiz.",
             reply_markup=InlineKeyboardMarkup([
@@ -396,6 +496,7 @@ async def gift_handler(query, context):
 
     if count < REQUIRED_REFERRALS:
         con.close()
+
         await query.edit_message_text(
             "🎁 20 000 SO'M SOVG'A\n\n"
             f"💚 Hozirgi referallar: {count}\n"
@@ -416,6 +517,7 @@ async def gift_handler(query, context):
 
     if pending:
         con.close()
+
         await query.edit_message_text(
             "⏳ Sizning sovg'a so'rovingiz admin tomonidan ko'rib chiqilmoqda.",
             reply_markup=InlineKeyboardMarkup([
@@ -441,6 +543,12 @@ async def gift_handler(query, context):
     )
 
     if ADMIN_ID:
+        info = get_user_info(user_id)
+
+        username = info[0] if info else ""
+        full_name = info[1] if info else query.from_user.full_name
+        phone = info[2] if info else ""
+
         keyboard = InlineKeyboardMarkup([
             [
                 InlineKeyboardButton(
@@ -458,8 +566,10 @@ async def gift_handler(query, context):
             chat_id=ADMIN_ID,
             text=(
                 "🎁 YANGI SOVG'A SO'ROVI\n\n"
-                f"👤 Ism: {query.from_user.full_name}\n"
+                f"👤 Ism: {full_name}\n"
+                f"🔖 Username: {username_text(username)}\n"
                 f"🆔 Telegram ID: {user_id}\n"
+                f"📱 Telefon: {phone_text(phone)}\n"
                 f"👥 Referallar: {count}\n"
                 f"💰 Miqdor: {REWARD:,} so'm"
             ),
