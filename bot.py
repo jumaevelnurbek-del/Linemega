@@ -2,11 +2,8 @@
 import os
 import sqlite3
 import logging
-from telegram import (
-    Update,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup
-)
+
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -14,31 +11,24 @@ from telegram.ext import (
     ContextTypes
 )
 
-# =========================
-# SOZLAMALAR
-# =========================
-
 TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
-
-logging.basicConfig(
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    level=logging.INFO
-)
 
 DB_NAME = "users.db"
 REFERRAL_TARGET = 5
 REWARD = "20 000 so'm"
 
-# =========================
-# DATABASE
-# =========================
+logging.basicConfig(level=logging.INFO)
 
-def db():
+
+# DATABASE
+
+def connect():
     return sqlite3.connect(DB_NAME)
 
+
 def init_db():
-    with db() as con:
+    with connect() as con:
         con.execute("""
             CREATE TABLE IF NOT EXISTS users (
                 user_id INTEGER PRIMARY KEY,
@@ -50,22 +40,23 @@ def init_db():
             )
         """)
 
+
 def get_user(user_id):
-    with db() as con:
+    with connect() as con:
         return con.execute(
             "SELECT * FROM users WHERE user_id=?",
             (user_id,)
         ).fetchone()
 
+
 def total_users():
-    with db() as con:
+    with connect() as con:
         return con.execute(
             "SELECT COUNT(*) FROM users"
         ).fetchone()[0]
 
-# =========================
-# KLAVIATURA
-# =========================
+
+# PREMIUM MENYU
 
 def main_keyboard():
     return InlineKeyboardMarkup([
@@ -92,14 +83,9 @@ def main_keyboard():
                 "🏆 TOP 10",
                 callback_data="top"
             )
-        ],
-        [
-            InlineKeyboardButton(
-                "📊 UMUMIY STATISTIKA",
-                callback_data="total"
-            )
         ]
     ])
+
 
 def admin_keyboard():
     return InlineKeyboardMarkup([
@@ -117,9 +103,8 @@ def admin_keyboard():
         ]
     ])
 
-# =========================
+
 # START
-# =========================
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
@@ -132,15 +117,15 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         if context.args:
             try:
-                possible_ref = int(context.args[0])
+                possible_id = int(context.args[0])
 
-                if possible_ref != user_id and get_user(possible_ref):
-                    referrer_id = possible_ref
+                if possible_id != user_id and get_user(possible_id):
+                    referrer_id = possible_id
 
             except ValueError:
                 pass
 
-        with db() as con:
+        with connect() as con:
             con.execute("""
                 INSERT INTO users
                 (user_id, username, first_name, referrer_id)
@@ -171,13 +156,19 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         WHERE user_id=?
                     """, (referrer_id,))
 
+                    referrer = con.execute("""
+                        SELECT first_name, username
+                        FROM users WHERE user_id=?
+                    """, (referrer_id,)).fetchone()
+
                     try:
                         await context.bot.send_message(
                             chat_id=ADMIN_ID,
                             text=(
                                 "🔔 YANGI MUKOFOT ARIZASI!\n\n"
-                                f"👤 Ism: {user.first_name if False else get_user(referrer_id)[2]}\n"
-                                f"🆔 Telegram ID: {referrer_id}\n"
+                                f"👤 Ism: {referrer[0]}\n"
+                                f"🔗 Username: @{referrer[1] or 'yoq'}\n"
+                                f"🆔 ID: {referrer_id}\n"
                                 f"👥 Referallar: {ref[0]}\n"
                                 f"🎁 Mukofot: {REWARD}\n\n"
                                 "Ishtirokchi 5 ta referal shartini bajardi."
@@ -194,26 +185,27 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                             ]])
                         )
                     except Exception:
-                        logging.exception("Adminga xabar yuborilmadi")
+                        logging.exception("Admin xabari yuborilmadi")
 
+    count = total_users()
     bot_info = await context.bot.get_me()
     link = f"https://t.me/{bot_info.username}?start={user_id}"
 
     await update.message.reply_text(
         "🟢 LINEMEGA\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"👥 Jami foydalanuvchilar: {count:,}\n"
         "━━━━━━━━━━━━━━━━━━\n\n"
         "✨ Xush kelibsiz!\n\n"
-        "🎁 20 000 SO'M SOVG'A\n"
-        "👥 5 ta yangi referal taklif qiling.\n"
+        f"🎁 SOVG'A: {REWARD}\n"
+        "👥 5 ta yangi foydalanuvchini taklif qiling.\n"
         "🔗 Shaxsiy havolangiz orqali do'stlaringizni taklif qiling.\n\n"
-        "━━━━━━━━━━━━━━━━━━\n"
         "🟢 LINEMEGA PREMIUM",
         reply_markup=main_keyboard()
     )
 
-# =========================
+
 # TUGMALAR
-# =========================
 
 async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -223,8 +215,14 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
     data = query.data
 
     if data == "home":
+        count = total_users()
+
         await query.edit_message_text(
-            "🟢 LINEMEGA\n\nAsosiy menyu:",
+            "🟢 LINEMEGA\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            f"👥 Jami foydalanuvchilar: {count:,}\n"
+            "━━━━━━━━━━━━━━━━━━\n\n"
+            "✨ Asosiy menyu",
             reply_markup=main_keyboard()
         )
 
@@ -241,16 +239,14 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if status == "approved":
             message = "✅ Mukofotingiz admin tomonidan tasdiqlangan."
         elif status == "pending":
-            message = "⏳ Arizangiz adminga yuborilgan. Javob kutilmoqda."
+            message = "⏳ Arizangiz adminga yuborilgan."
         elif status == "rejected":
-            message = "❌ Arizangiz admin tomonidan rad etilgan."
-        elif referrals >= REFERRAL_TARGET:
-            message = "⏳ Arizangiz tekshirilmoqda."
+            message = "❌ Arizangiz rad etilgan."
         else:
             message = (
                 f"🎁 MUKOFOT: {REWARD}\n\n"
-                f"👥 Sizning referallaringiz: {referrals}/{REFERRAL_TARGET}\n"
-                f"🟢 Yana {REFERRAL_TARGET-referrals} ta yangi referal kerak."
+                f"👥 Referallaringiz: {referrals}/{REFERRAL_TARGET}\n"
+                f"🟢 Yana {max(0, REFERRAL_TARGET-referrals)} ta referal kerak."
             )
 
         await query.edit_message_text(
@@ -263,9 +259,9 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
         link = f"https://t.me/{bot_info.username}?start={user_id}"
 
         await query.edit_message_text(
-            "🔗 SIZNING SHAXSIY TAKLIF HAVOLANGIZ:\n\n"
+            "🔗 SHAXSIY TAKLIF HAVOLANGIZ:\n\n"
             f"{link}\n\n"
-            "🟢 Ushbu havolani do'stlaringizga yuboring.",
+            "Do'stlaringizga yuboring!",
             reply_markup=main_keyboard()
         )
 
@@ -284,19 +280,8 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=main_keyboard()
         )
 
-    elif data == "total":
-        if user_id != ADMIN_ID:
-            await query.answer("Bu bo'lim faqat admin uchun!", show_alert=True)
-            return
-
-        await query.edit_message_text(
-            "📊 LINEMEGA STATISTIKA\n\n"
-            f"👥 Jami foydalanuvchilar: {total_users()}",
-            reply_markup=admin_keyboard()
-        )
-
     elif data == "top":
-        with db() as con:
+        with connect() as con:
             rows = con.execute("""
                 SELECT first_name, referrals
                 FROM users
@@ -306,15 +291,26 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         message = "🏆 LINEMEGA TOP 10\n\n"
 
-        if not rows:
-            message += "Hozircha ishtirokchilar yo'q."
-        else:
+        if rows:
             for i, row in enumerate(rows, 1):
                 message += f"{i}. {row[0]} — {row[1]} ta\n"
+        else:
+            message += "Hozircha ishtirokchilar yo'q."
 
         await query.edit_message_text(
             message,
             reply_markup=main_keyboard()
+        )
+
+    elif data == "total":
+        if user_id != ADMIN_ID:
+            await query.answer("Faqat admin uchun!", show_alert=True)
+            return
+
+        await query.edit_message_text(
+            "📊 LINEMEGA STATISTIKA\n\n"
+            f"👥 Jami foydalanuvchilar: {total_users():,}",
+            reply_markup=admin_keyboard()
         )
 
     elif data.startswith("approve:") or data.startswith("reject:"):
@@ -329,7 +325,7 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         if not target or target[5] != "pending":
             await query.edit_message_text(
-                "⚠️ Bu ariza allaqachon ko'rib chiqilgan."
+                "⚠️ Ariza oldin ko'rib chiqilgan."
             )
             return
 
@@ -340,26 +336,28 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
             new_status = "rejected"
             result = "❌ MUKOFOT ARIZANGIZ RAD ETILDI."
 
-        with db() as con:
+        with connect() as con:
             con.execute(
                 "UPDATE users SET reward_status=? WHERE user_id=?",
                 (new_status, target_id)
             )
 
-        await context.bot.send_message(
-            chat_id=target_id,
-            text=result
-        )
+        try:
+            await context.bot.send_message(
+                chat_id=target_id,
+                text=result
+            )
+        except Exception:
+            logging.exception("Ishtirokchiga xabar yuborilmadi")
 
         await query.edit_message_text(
-            f"🟢 Ariza ko'rib chiqildi.\n\n"
+            "🟢 ARIZA KO'RIB CHIQILDI\n\n"
             f"ID: {target_id}\n"
             f"Holati: {new_status}"
         )
 
-# =========================
-# ADMIN BUYRUG'I
-# =========================
+
+# ADMIN
 
 async def admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
@@ -368,13 +366,12 @@ async def admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await update.message.reply_text(
         "🟢 LINEMEGA ADMIN PANEL\n\n"
-        f"👥 Jami foydalanuvchilar: {total_users()}",
+        f"👥 Jami foydalanuvchilar: {total_users():,}",
         reply_markup=admin_keyboard()
     )
 
-# =========================
+
 # ISHGA TUSHIRISH
-# =========================
 
 def main():
     if not TOKEN or not ADMIN_ID:
@@ -394,5 +391,7 @@ def main():
 
     app.run_polling()
 
+
 if __name__ == "__main__":
     main()
+
