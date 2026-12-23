@@ -1,576 +1,501 @@
 
 import os
 import sqlite3
-import logging
-
 from telegram import (
     Update,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
     ReplyKeyboardMarkup,
-    ReplyKeyboardRemove
+    ReplyKeyboardRemove,
 )
-
 from telegram.ext import (
     Application,
     CommandHandler,
-    CallbackQueryHandler,
     MessageHandler,
+    CallbackQueryHandler,
     ContextTypes,
-    filters
+    filters,
 )
 
-# =================================
-# SOZLAMALAR
-# =================================
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+ADMIN_ID = os.getenv("ADMIN_ID")
 
-TOKEN = os.getenv("BOT_TOKEN")
-ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
+if not BOT_TOKEN or not ADMIN_ID:
+    raise ValueError("BOT_TOKEN yoki ADMIN_ID sozlanmagan!")
 
+ADMIN_ID = int(ADMIN_ID)
 DB_NAME = "users.db"
-REFERRAL_TARGET = 5
-REWARD = "20 000 so'm"
-
-logging.basicConfig(level=logging.INFO)
+REFERRAL_GOAL = 5
 
 
-# =================================
 # DATABASE
-# =================================
-
-def connect():
+def db():
     return sqlite3.connect(DB_NAME)
 
 
 def init_db():
-    with connect() as con:
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS users (
-                user_id INTEGER PRIMARY KEY,
-                username TEXT,
-                first_name TEXT,
-                referrer_id INTEGER,
-                referrals INTEGER DEFAULT 0,
-                reward_status TEXT DEFAULT 'locked',
-                phone_number TEXT
-            )
-        """)
+    con = db()
+    cur = con.cursor()
 
-        columns = [
-            row[1] for row in
-            con.execute("PRAGMA table_info(users)").fetchall()
-        ]
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            user_id INTEGER PRIMARY KEY,
+            username TEXT,
+            full_name TEXT,
+            phone_number TEXT,
+            referrals INTEGER DEFAULT 0,
+            referred_by INTEGER,
+            reward_status TEXT DEFAULT 'none',
+            phone_notified INTEGER DEFAULT 0
+        )
+    """)
 
-        if "phone_number" not in columns:
-            con.execute(
-                "ALTER TABLE users ADD COLUMN phone_number TEXT"
-            )
-
-
-def get_user(user_id):
-    with connect() as con:
-        return con.execute(
-            "SELECT * FROM users WHERE user_id=?",
-            (user_id,)
-        ).fetchone()
+    con.commit()
+    con.close()
 
 
 def total_users():
-    with connect() as con:
-        return con.execute(
-            "SELECT COUNT(*) FROM users"
-        ).fetchone()[0]
+    con = db()
+    cur = con.cursor()
+    cur.execute("SELECT COUNT(*) FROM users")
+    result = cur.fetchone()[0]
+    con.close()
+    return result
 
 
-# =================================
-# TELEFON RAQAM TUGMASI
-# =================================
+def get_user(user_id):
+    con = db()
+    cur = con.cursor()
+    cur.execute(
+        "SELECT * FROM users WHERE user_id = ?",
+        (user_id,)
+    )
+    result = cur.fetchone()
+    con.close()
+    return result
 
+
+def add_user(user_id, username, full_name, referrer=None):
+    con = db()
+    cur = con.cursor()
+
+    cur.execute(
+        "SELECT user_id FROM users WHERE user_id = ?",
+        (user_id,)
+    )
+    exists = cur.fetchone()
+
+    if not exists:
+        if referrer == user_id:
+            referrer = None
+
+        cur.execute("""
+            INSERT INTO users
+            (user_id, username, full_name, referred_by)
+            VALUES (?, ?, ?, ?)
+        """, (user_id, username, full_name, referrer))
+
+        if referrer:
+            cur.execute("""
+                UPDATE users
+                SET referrals = referrals + 1
+                WHERE user_id = ?
+            """, (referrer,))
+
+    else:
+        cur.execute("""
+            UPDATE users
+            SET username = ?, full_name = ?
+            WHERE user_id = ?
+        """, (username, full_name, user_id))
+
+    con.commit()
+    con.close()
+
+
+def save_phone(user_id, phone):
+    con = db()
+    cur = con.cursor()
+
+    cur.execute("""
+        UPDATE users
+        SET phone_number = ?
+        WHERE user_id = ?
+    """, (phone, user_id))
+
+    con.commit()
+    con.close()
+
+
+def set_phone_notified(user_id):
+    con = db()
+    cur = con.cursor()
+    cur.execute(
+        "UPDATE users SET phone_notified = 1 WHERE user_id = ?",
+        (user_id,)
+    )
+    con.commit()
+    con.close()
+
+
+def set_reward_status(user_id, status):
+    con = db()
+    cur = con.cursor()
+    cur.execute(
+        "UPDATE users SET reward_status = ? WHERE user_id = ?",
+        (status, user_id)
+    )
+    con.commit()
+    con.close()
+
+
+# KEYBOARDS
 def phone_keyboard():
+    keyboard = [[
+        KeyboardButton(
+            "📱 Telefon raqamni ulashish",
+            request_contact=True
+        )
+    ]]
     return ReplyKeyboardMarkup(
-        [[
-            KeyboardButton(
-                "📱 TELEFON RAQAMNI ULASHISH",
-                request_contact=True
-            )
-        ]],
+        keyboard,
         resize_keyboard=True,
         one_time_keyboard=True
     )
 
 
-async def ask_phone(update):
-    await update.message.reply_text(
-        "🟢 LINEMEGA\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        "📱 Botdan foydalanish uchun telefon raqamingizni ulashing.\n\n"
-        "Raqamingiz faqat sizning roziligingiz bilan olinadi.\n\n"
-        "👇 Quyidagi tugmani bosing:",
-        reply_markup=phone_keyboard()
-    )
+def main_menu():
+    keyboard = [
+        [InlineKeyboardButton(
+            "🎁 20 000 SO'M SOVG'A",
+            callback_data="reward"
+        )],
+        [InlineKeyboardButton(
+            "🔗 SHAXSIY TAKLIF HAVOLAM",
+            callback_data="link"
+        )],
+        [InlineKeyboardButton(
+            "👥 REFERALLARIM",
+            callback_data="referrals"
+        )],
+        [InlineKeyboardButton(
+            "🏆 TOP 10",
+            callback_data="top"
+        )],
+        [InlineKeyboardButton(
+            "📊 JAMI FOYDALANUVCHILAR",
+            callback_data="total"
+        )],
+    ]
+    return InlineKeyboardMarkup(keyboard)
 
 
-# =================================
-# ASOSIY MENYU
-# =================================
-
-def main_keyboard():
-    return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton(
-                "🎁 20 000 SO'M SOVG'A",
-                callback_data="gift"
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                "🔗 SHAXSIY TAKLIF HAVOLAM",
-                callback_data="link"
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                "👥 REFERALLARIM",
-                callback_data="stats"
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                "🏆 TOP 10",
-                callback_data="top"
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                "📊 JAMI FOYDALANUVCHILAR",
-                callback_data="total"
-            )
-        ]
-    ])
+def admin_reward_keyboard(user_id):
+    keyboard = [[
+        InlineKeyboardButton(
+            "✅ TASDIQLASH",
+            callback_data=f"approve:{user_id}"
+        ),
+        InlineKeyboardButton(
+            "❌ RAD ETISH",
+            callback_data=f"reject:{user_id}"
+        )
+    ]]
+    return InlineKeyboardMarkup(keyboard)
 
 
-def admin_keyboard():
-    return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton(
-                "📊 STATISTIKA",
-                callback_data="total"
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                "🏠 ASOSIY MENYU",
-                callback_data="home"
-            )
-        ]
-    ])
-
-
-async def show_menu(update):
-    count = total_users()
-
-    text = (
-        "🟢 LINEMEGA\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        f"👥 Jami foydalanuvchilar: {count:,}\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        "✨ Xush kelibsiz!\n\n"
-        f"🎁 SOVG'A: {REWARD}\n"
-        "👥 5 ta yangi foydalanuvchini taklif qiling.\n"
-        "🔗 Shaxsiy havolangiz orqali do'stlaringizni taklif qiling.\n\n"
-        "🟢 LINEMEGA PREMIUM"
-    )
-
-    await update.message.reply_text(
-        text,
-        reply_markup=main_keyboard()
-    )
-
-
-# =================================
-# TELEFON QABUL QILISH
-# =================================
-
-async def receive_contact(update, context):
+# START
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    contact = update.message.contact
 
-    # Faqat foydalanuvchining o'z raqami qabul qilinadi
-    if not contact or contact.user_id != user.id:
+    referrer = None
+    if context.args:
+        try:
+            referrer = int(context.args[0])
+        except ValueError:
+            referrer = None
+
+    add_user(
+        user.id,
+        user.username or "",
+        user.full_name,
+        referrer
+    )
+
+    if user.id == ADMIN_ID:
         await update.message.reply_text(
-            "⚠️ Iltimos, faqat o'zingizning raqamingizni "
-            "yashil telefon tugmasi orqali ulashing.",
+            "🟢 LINEMEGA ADMIN PANEL\n\n"
+            "Bot boshqaruviga xush kelibsiz.",
+            reply_markup=main_menu()
+        )
+        return
+
+    data = get_user(user.id)
+
+    if not data[3]:
+        await update.message.reply_text(
+            "🟢 LINEMEGA\n\n"
+            "Botdan foydalanish uchun telefon "
+            "raqamingizni ulashing.\n\n"
+            "Raqamingiz botda saqlanadi va "
+            "administrator tomonidan ko‘riladi.",
             reply_markup=phone_keyboard()
         )
         return
 
-    current = get_user(user.id)
+    await show_menu(update, context)
 
-    if not current:
-        await update.message.reply_text(
-            "Avval /start buyrug'ini bosing."
-        )
-        return
 
-    with connect() as con:
-        con.execute("""
-            UPDATE users
-            SET phone_number=?,
-                username=?,
-                first_name=?
-            WHERE user_id=?
-        """, (
-            contact.phone_number,
-            user.username or "",
-            user.first_name or "",
-            user.id
-        ))
+async def show_menu(update, context):
+    text = (
+        "🟢 LINEMEGA\n\n"
+        f"👥 Jami foydalanuvchilar: {total_users():,}\n\n"
+        "Quyidagi bo‘limlardan birini tanlang:"
+    )
 
     await update.message.reply_text(
-        "✅ TELEFON RAQAMINGIZ QABUL QILINDI!\n\n"
-        "🟢 LINEMEGA ga xush kelibsiz.",
+        text,
         reply_markup=ReplyKeyboardRemove()
     )
 
-    # Adminga telefon haqida xabar
-    if ADMIN_ID:
-        try:
-            await context.bot.send_message(
-                chat_id=ADMIN_ID,
-                text=(
-                    "📱 YANGI FOYDALANUVCHI!\n\n"
-                    f"👤 Ism: {user.first_name}\n"
-                    f"🔗 Username: @{user.username or 'yoq'}\n"
-                    f"🆔 Telegram ID: {user.id}\n"
-                    f"📞 Telefon: {contact.phone_number}"
-                )
-            )
-        except Exception:
-            logging.exception("Admin xabari yuborilmadi")
-
-    await show_menu(update)
+    await update.message.reply_text(
+        "🟢 ASOSIY MENYU",
+        reply_markup=main_menu()
+    )
 
 
-# =================================
-# START
-# =================================
-
-async def start(update, context):
+# PHONE
+async def contact_handler(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
     user = update.effective_user
-    user_id = user.id
+    contact = update.message.contact
 
-    existing = get_user(user_id)
-    referrer_id = None
-    admin_notice = None
+    if contact.user_id != user.id:
+        await update.message.reply_text(
+            "Iltimos, faqat o‘zingizning telefon raqamingizni ulashing.",
+            reply_markup=phone_keyboard()
+        )
+        return
 
-    if not existing:
+    save_phone(user.id, contact.phone_number)
 
-        if context.args:
-            try:
-                possible_id = int(context.args[0])
+    data = get_user(user.id)
 
-                if possible_id != user_id and get_user(possible_id):
-                    referrer_id = possible_id
+    if data and not data[7]:
+        username = (
+            f"@{user.username}"
+            if user.username else "Username yo‘q"
+        )
 
-            except ValueError:
-                pass
-
-        with connect() as con:
-            con.execute("""
-                INSERT INTO users (
-                    user_id,
-                    username,
-                    first_name,
-                    referrer_id
-                )
-                VALUES (?, ?, ?, ?)
-            """, (
-                user_id,
-                user.username or "",
-                user.first_name or "",
-                referrer_id
-            ))
-
-            if referrer_id:
-                con.execute("""
-                    UPDATE users
-                    SET referrals = referrals + 1
-                    WHERE user_id=?
-                """, (referrer_id,))
-
-                ref = con.execute("""
-                    SELECT referrals, reward_status
-                    FROM users
-                    WHERE user_id=?
-                """, (referrer_id,)).fetchone()
-
-                if (
-                    ref
-                    and ref[0] >= REFERRAL_TARGET
-                    and ref[1] == "locked"
-                ):
-                    con.execute("""
-                        UPDATE users
-                        SET reward_status='pending'
-                        WHERE user_id=?
-                    """, (referrer_id,))
-
-                    referrer = con.execute("""
-                        SELECT first_name, username
-                        FROM users
-                        WHERE user_id=?
-                    """, (referrer_id,)).fetchone()
-
-                    admin_notice = (
-                        "🔔 YANGI MUKOFOT ARIZASI!\n\n"
-                        f"👤 Ism: {referrer[0]}\n"
-                        f"🔗 Username: @{referrer[1] or 'yoq'}\n"
-                        f"🆔 ID: {referrer_id}\n"
-                        f"👥 Referallar: {ref[0]}\n"
-                        f"🎁 Mukofot: {REWARD}\n\n"
-                        "Ishtirokchi 5 ta referal shartini bajardi."
-                    )
-
-    # 5 ta referal bajargan ishtirokchini adminga yuborish
-    if admin_notice and ADMIN_ID:
-        try:
-            await context.bot.send_message(
-                chat_id=ADMIN_ID,
-                text=admin_notice,
-                reply_markup=InlineKeyboardMarkup([[
-                    InlineKeyboardButton(
-                        "✅ TASDIQLASH",
-                        callback_data=f"approve:{referrer_id}"
-                    ),
-                    InlineKeyboardButton(
-                        "❌ RAD ETISH",
-                        callback_data=f"reject:{referrer_id}"
-                    )
-                ]])
+        await context.bot.send_message(
+            chat_id=ADMIN_ID,
+            text=(
+                "📱 YANGI TELEFON RAQAM\n\n"
+                f"👤 Ism: {user.full_name}\n"
+                f"🔗 Username: {username}\n"
+                f"🆔 ID: {user.id}\n"
+                f"📞 Telefon: {contact.phone_number}"
             )
-        except Exception:
-            logging.exception("Mukofot xabari yuborilmadi")
+        )
 
-    current = get_user(user_id)
+        set_phone_notified(user.id)
 
-    # Telefon raqami bo'lmasa, faqat telefon tugmasini ko'rsatish
-    if not current[6]:
-        await ask_phone(update)
-    else:
-        await show_menu(update)
+    await update.message.reply_text(
+        "✅ Rahmat! Ro‘yxatdan o‘tish yakunlandi.",
+        reply_markup=ReplyKeyboardRemove()
+    )
+
+    await update.message.reply_text(
+        "🟢 LINEMEGA ASOSIY MENYU",
+        reply_markup=main_menu()
+    )
 
 
-# =================================
-# INLINE TUGMALAR
-# =================================
-
-async def buttons(update, context):
+# BUTTONS
+async def button_handler(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
     query = update.callback_query
     user_id = query.from_user.id
     data = query.data
 
     await query.answer()
 
-    # Telefon raqamini yubormagan foydalanuvchiga menyu berilmaydi
     user = get_user(user_id)
 
-    if not user or not user[6]:
-        await query.answer(
-            "Avval telefon raqamingizni ulashing!",
-            show_alert=True
-        )
-        return
-
-    if data == "home":
-        await query.edit_message_text(
-            "🟢 LINEMEGA\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            f"👥 Jami foydalanuvchilar: {total_users():,}\n"
-            "━━━━━━━━━━━━━━━━━━\n\n"
-            "✨ Asosiy menyu:",
-            reply_markup=main_keyboard()
-        )
-
-    elif data == "gift":
-
-        referrals = user[4]
-        status = user[5]
-
-        if status == "approved":
-            message = "✅ Mukofotingiz admin tomonidan tasdiqlangan."
-
-        elif status == "pending":
-            message = "⏳ Arizangiz adminga yuborilgan."
-
-        elif status == "rejected":
-            message = "❌ Arizangiz rad etilgan."
-
-        else:
-            message = (
-                f"🎁 MUKOFOT: {REWARD}\n\n"
-                f"👥 Referallar: {referrals}/{REFERRAL_TARGET}\n"
-                f"🟢 Yana {max(0, REFERRAL_TARGET-referrals)} ta referal kerak."
-            )
-
-        await query.edit_message_text(
-            message,
-            reply_markup=main_keyboard()
-        )
-
-    elif data == "link":
-
-        bot_info = await context.bot.get_me()
-        link = f"https://t.me/{bot_info.username}?start={user_id}"
-
-        await query.edit_message_text(
-            "🔗 SHAXSIY TAKLIF HAVOLANGIZ:\n\n"
-            f"{link}\n\n"
-            "Do'stlaringizga yuboring!",
-            reply_markup=main_keyboard()
-        )
-
-    elif data == "stats":
-
-        await query.edit_message_text(
-            "👥 REFERAL HISOBOTI\n\n"
-            f"🟢 Taklif qilganlaringiz: {user[4]}\n"
-            f"🎯 Maqsad: {REFERRAL_TARGET}\n"
-            f"🎁 Mukofot: {REWARD}",
-            reply_markup=main_keyboard()
-        )
-
-    elif data == "top":
-
-        with connect() as con:
-            rows = con.execute("""
-                SELECT first_name, referrals
-                FROM users
-                ORDER BY referrals DESC
-                LIMIT 10
-            """).fetchall()
-
-        message = "🏆 LINEMEGA TOP 10\n\n"
-
-        if rows:
-            for i, row in enumerate(rows, 1):
-                message += f"{i}. {row[0]} — {row[1]} ta\n"
-        else:
-            message += "Hozircha ishtirokchilar yo'q."
-
-        await query.edit_message_text(
-            message,
-            reply_markup=main_keyboard()
-        )
-
-    elif data == "total":
-
-        await query.edit_message_text(
-            "📊 LINEMEGA STATISTIKA\n\n"
-            f"👥 Jami foydalanuvchilar: {total_users():,}",
-            reply_markup=main_keyboard()
-        )
-
-    # ADMIN TASDIQLASH VA RAD ETISH
-    elif data.startswith("approve:") or data.startswith("reject:"):
-
+    if data.startswith("approve:") or data.startswith("reject:"):
         if user_id != ADMIN_ID:
-            await query.answer(
-                "Faqat admin uchun!",
-                show_alert=True
-            )
+            await query.answer("Ruxsat yo‘q!", show_alert=True)
             return
 
         action, target_id = data.split(":")
         target_id = int(target_id)
-
         target = get_user(target_id)
 
-        if not target or target[5] != "pending":
-            await query.edit_message_text(
-                "⚠️ Ariza oldin ko'rib chiqilgan."
-            )
+        if not target:
+            await query.edit_message_text("Foydalanuvchi topilmadi.")
             return
 
         if action == "approve":
-            status = "approved"
-            result = "✅ MUKOFOTINGIZ TASDIQLANDI!"
-        else:
-            status = "rejected"
-            result = "❌ MUKOFOT ARIZANGIZ RAD ETILDI."
-
-        with connect() as con:
-            con.execute(
-                "UPDATE users SET reward_status=? WHERE user_id=?",
-                (status, target_id)
-            )
-
-        try:
+            set_reward_status(target_id, "approved")
             await context.bot.send_message(
-                chat_id=target_id,
-                text=result
+                target_id,
+                "🎉 Tabriklaymiz! Sovg‘angiz administrator tomonidan tasdiqlandi."
             )
-        except Exception:
-            logging.exception("Ishtirokchiga xabar yuborilmadi")
-
-        await query.edit_message_text(
-            "🟢 ARIZA KO'RIB CHIQILDI\n\n"
-            f"ID: {target_id}\n"
-            f"Holati: {status}"
-        )
-
-
-# =================================
-# ADMIN PANEL
-# =================================
-
-async def admin(update, context):
-
-    if update.effective_user.id != ADMIN_ID:
-        await update.message.reply_text("⛔ Ruxsat yo'q.")
+            await query.edit_message_text(
+                f"✅ {target[2]} uchun sovg‘a tasdiqlandi."
+            )
+        else:
+            set_reward_status(target_id, "rejected")
+            await context.bot.send_message(
+                target_id,
+                "❌ Sovg‘a so‘rovingiz rad etildi. Batafsil ma’lumot uchun administratorga murojaat qiling."
+            )
+            await query.edit_message_text(
+                f"❌ {target[2]} so‘rovi rad etildi."
+            )
         return
 
-    await update.message.reply_text(
-        "🟢 LINEMEGA ADMIN PANEL\n\n"
-        f"👥 Jami foydalanuvchilar: {total_users():,}",
-        reply_markup=admin_keyboard()
-    )
+    if not user:
+        await query.edit_message_text(
+            "Avval /start buyrug‘ini yuboring."
+        )
+        return
 
+    if user_id != ADMIN_ID and not user[3]:
+        await query.edit_message_text(
+            "Davom etish uchun avval telefon raqamingizni ulashing."
+        )
+        return
 
-# =================================
-# BOTNI ISHGA TUSHIRISH
-# =================================
+    if data == "reward":
+        referrals = user[4]
+        status = user[6]
 
-def main():
+        if referrals < REFERRAL_GOAL:
+            await query.edit_message_text(
+                "🎁 20 000 SO'M SOVG'A\n\n"
+                f"👥 Sizning referallaringiz: {referrals}/{REFERRAL_GOAL}\n\n"
+                "Sovg‘a so‘rovini yuborish uchun "
+                "5 ta yangi foydalanuvchini taklif qiling.",
+                reply_markup=main_menu()
+            )
+        elif status == "pending":
+            await query.edit_message_text(
+                "⏳ Sovg‘a so‘rovingiz administrator tomonidan ko‘rib chiqilmoqda.",
+                reply_markup=main_menu()
+            )
+        elif status == "approved":
+            await query.edit_message_text(
+                "✅ Sovg‘angiz tasdiqlangan.",
+                reply_markup=main_menu()
+            )
+        elif status == "rejected":
+            await query.edit_message_text(
+                "❌ Oldingi so‘rovingiz rad etilgan. Administrator bilan bog‘laning.",
+                reply_markup=main_menu()
+            )
+        else:
+            set_reward_status(user_id, "pending")
 
-    if not TOKEN or not ADMIN_ID:
-        raise ValueError(
-            "BOT_TOKEN yoki ADMIN_ID sozlanmagan!"
+            username = (
+                f"@{query.from_user.username}"
+                if query.from_user.username else "Username yo‘q"
+            )
+
+            await context.bot.send_message(
+                ADMIN_ID,
+                "🎁 YANGI SOVG‘A SO‘ROVI\n\n"
+                f"👤 Ism: {query.from_user.full_name}\n"
+                f"🔗 Username: {username}\n"
+                f"🆔 ID: {user_id}\n"
+                f"👥 Referallar: {referrals}",
+                reply_markup=admin_reward_keyboard(user_id)
+            )
+
+            await query.edit_message_text(
+                "✅ So‘rovingiz adminga yuborildi.",
+                reply_markup=main_menu()
+            )
+
+    elif data == "link":
+        bot = await context.bot.get_me()
+        link = f"https://t.me/{bot.username}?start={user_id}"
+
+        await query.edit_message_text(
+            "🔗 SHAXSIY TAKLIF HAVOLANGIZ\n\n"
+            f"{link}\n\n"
+            "Do‘stlaringizga yuboring. "
+            "5 ta yangi foydalanuvchi taklif qiling!",
+            reply_markup=main_menu()
         )
 
+    elif data == "referrals":
+        await query.edit_message_text(
+            "👥 REFERALLARIM\n\n"
+            f"🟢 Taklif qilganlaringiz: {user[4]}\n"
+            f"🎯 Maqsad: {REFERRAL_GOAL} ta",
+            reply_markup=main_menu()
+        )
+
+    elif data == "total":
+        await query.edit_message_text(
+            "📊 JAMI FOYDALANUVCHILAR\n\n"
+            f"👥 {total_users():,} ta foydalanuvchi",
+            reply_markup=main_menu()
+        )
+
+    elif data == "top":
+        con = db()
+        cur = con.cursor()
+        cur.execute("""
+            SELECT full_name, referrals
+            FROM users
+            ORDER BY referrals DESC
+            LIMIT 10
+        """)
+        rows = cur.fetchall()
+        con.close()
+
+        text = "🏆 TOP 10 REFERALCHILAR\n\n"
+
+        for i, row in enumerate(rows, start=1):
+            text += f"{i}. {row[0]} — {row[1]} ta\n"
+
+        await query.edit_message_text(
+            text,
+            reply_markup=main_menu()
+        )
+
+
+# ERROR HANDLER
+async def error_handler(update, context):
+    print("Xatolik:", context.error)
+
+
+# MAIN
+def main():
     init_db()
 
-    app = Application.builder().token(TOKEN).build()
+    app = Application.builder().token(BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("admin", admin))
-
     app.add_handler(
-        MessageHandler(
-            filters.CONTACT,
-            receive_contact
-        )
+        MessageHandler(filters.CONTACT, contact_handler)
+    )
+    app.add_handler(
+        CallbackQueryHandler(button_handler)
     )
 
-    app.add_handler(
-        CallbackQueryHandler(buttons)
-    )
+    app.add_error_handler(error_handler)
 
     print("LINEMEGA BOT ISHGA TUSHDI!")
-
     app.run_polling()
 
 
 if __name__ == "__main__":
     main()
-
