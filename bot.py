@@ -2,11 +2,13 @@
 import os
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
-    Application, CommandHandler, CallbackQueryHandler,
+    Application,
+    CommandHandler,
+    CallbackQueryHandler,
     ContextTypes
 )
 
-TOKEN = os.getenv("8798225764:AAFFBWwFw4G3iwt9A4SM8rx5WMfW55dNxA8")
+TOKEN = os.getenv("BOT_TOKEN")
 
 users = {}
 
@@ -14,8 +16,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     user_id = user.id
 
-    if user_id not in users:
-        users[user_id] = {"refs": 0}
+    users.setdefault(user_id, {"refs": 0})
 
     if context.args:
         try:
@@ -32,7 +33,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ]
 
     await update.message.reply_text(
-        "Assalomu alaykum! Botimizga xush kelibsiz.",
+        "Assalomu alaykum! LINEMEGA botiga xush kelibsiz!",
         reply_markup=InlineKeyboardMarkup(keyboard)
     )
 
@@ -44,17 +45,21 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if query.data == "gift":
         await query.message.reply_text(
-            "🎁 20 000 so'mlik sovg'a haqida ma'lumot."
+            "🎁 Sovg'a haqida ma'lumot tez orada e'lon qilinadi."
         )
 
     elif query.data == "link":
         me = await context.bot.get_me()
         link = f"https://t.me/{me.username}?start={user_id}"
-        await query.message.reply_text(f"🔗 Shaxsiy havolangiz:\n{link}")
+        await query.message.reply_text(
+            f"🔗 Shaxsiy taklif havolangiz:\n{link}"
+        )
 
     elif query.data == "refs":
         count = users.get(user_id, {}).get("refs", 0)
-        await query.message.reply_text(f"👥 Taklif qilganlaringiz: {count}")
+        await query.message.reply_text(
+            f"👥 Taklif qilganlaringiz: {count}"
+        )
 
 def main():
     if not TOKEN:
@@ -67,4 +72,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
