@@ -1,5 +1,6 @@
 
-name: Telegram Bot
+
+name: LINEMEGA Bot
 
 on:
   workflow_dispatch:
@@ -10,19 +11,21 @@ on:
 jobs:
   run-bot:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Download code
+      - name: Kodlarni yuklash
         uses: actions/checkout@v4
 
-      - name: Setup Python
+      - name: Python o'rnatish
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: "3.11"
 
-      - name: Install libraries
-        run: pip install python-telegram-bot
+      - name: Kutubxonalarni o'rnatish
+        run: |
+          pip install python-telegram-bot
 
-      - name: Start bot
+      - name: Botni ishga tushirish
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
         run: python bot.py
