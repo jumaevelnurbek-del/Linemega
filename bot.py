@@ -4,6 +4,7 @@ import sqlite3
 import logging
 import asyncio
 from datetime import datetime
+from urllib.parse import quote
 
 from telegram import (
     Update,
@@ -60,7 +61,6 @@ def init_db():
         )
     """)
 
-    # Eski bazani yangi ustunlarga moslashtirish
     cur.execute("PRAGMA table_info(users)")
     columns = [row[1] for row in cur.fetchall()]
 
@@ -79,11 +79,6 @@ def init_db():
 
 
 def register_user(user, referrer_id=None):
-    """
-    Foydalanuvchini faqat bir marta ro'yxatdan o'tkazadi.
-    Takroriy /start referalni oshirmaydi.
-    """
-
     con = db()
     cur = con.cursor()
 
@@ -105,9 +100,17 @@ def register_user(user, referrer_id=None):
             user.id
         ))
 
+        cur.execute(
+            "SELECT COUNT(*) FROM users WHERE referred_by=?",
+            (user.id,)
+        )
+
+        count = cur.fetchone()[0]
+
         con.commit()
         con.close()
-        return False, None, 0
+
+        return False, None, count
 
     valid_referrer = None
 
@@ -132,7 +135,7 @@ def register_user(user, referrer_id=None):
         valid_referrer
     ))
 
-    reward_triggered = False
+    reward_user = None
     referral_count = 0
 
     if valid_referrer:
@@ -151,12 +154,13 @@ def register_user(user, referrer_id=None):
                 WHERE user_id=? AND reward_status='none'
             """, (valid_referrer,))
 
-            reward_triggered = cur.rowcount > 0
+            if cur.rowcount > 0:
+                reward_user = valid_referrer
 
     con.commit()
     con.close()
 
-    return True, valid_referrer if reward_triggered else None, referral_count
+    return True, reward_user, referral_count
 
 
 def save_profile(user):
@@ -308,6 +312,29 @@ def header():
     )
 
 
+# ================= SOVG'A XABARI =================
+
+async def notify_reward_admin(context, user_id):
+    count = get_referral_count(user_id)
+
+    try:
+        await context.bot.send_message(
+            ADMIN_ID,
+            "🎁 YANGI SOVG'A SO'ROVI\n\n"
+            f"👤 Foydalanuvchi ID: {user_id}\n"
+            f"👥 Referallar: {count}\n"
+            f"💰 Sovg'a: {REWARD_AMOUNT:,} so'm",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    "✅ To'landi",
+                    callback_data=f"paid_{user_id}"
+                )
+            ]])
+        )
+    except Exception:
+        logger.exception("Admin sovg'a xabari yuborilmadi")
+
+
 # ================= START =================
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -332,33 +359,19 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not is_new:
             save_profile(user)
 
-        # Referal egasiga sovg'a haqida xabar
         if reward_user:
             try:
                 await context.bot.send_message(
                     reward_user,
-                    "🎉 Tabriklaymiz!\n\n"
+                    "🎉 TABRIKLAYMIZ!\n\n"
                     f"Siz {REFERRAL_LIMIT} ta referal yig'dingiz.\n"
-                    f"🎁 {REWARD_AMOUNT:,} so'm sovg'a olish huquqiga ega bo'ldingiz.\n"
+                    f"🎁 {REWARD_AMOUNT:,} so'm sovg'a olish huquqiga ega bo'ldingiz.\n\n"
                     "Sovg'angiz admin tomonidan tasdiqlanadi."
                 )
-
-                await context.bot.send_message(
-                    ADMIN_ID,
-                    "🎁 YANGI SOVG'A SO'ROVI\n\n"
-                    f"Foydalanuvchi ID: {reward_user}\n"
-                    f"Referallar: {referral_count}\n"
-                    f"Sovg'a: {REWARD_AMOUNT:,} so'm",
-                    reply_markup=InlineKeyboardMarkup([[
-                        InlineKeyboardButton(
-                            "✅ To'landi",
-                            callback_data=f"paid_{reward_user}"
-                        )
-                    ]])
-                )
-
             except Exception:
-                logger.exception("Sovg'a xabari yuborilmadi")
+                logger.exception("Foydalanuvchiga sovg'a xabari yuborilmadi")
+
+            await notify_reward_admin(context, reward_user)
 
     await update.message.reply_text(
         header() +
@@ -376,7 +389,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 
-# ================= REFERAL =================
+# ================= SHAXSIY REFERAL HAVOLA =================
 
 async def referral_link(update, context):
     user = update.effective_user
@@ -387,20 +400,53 @@ async def referral_link(update, context):
         )
         return
 
-    bot_info = await context.bot.get_me()
+    try:
+        bot_info = await context.bot.get_me()
 
-    link = f"https://t.me/{bot_info.username}?start={user.id}"
+        if not bot_info.username:
+            await update.message.reply_text(
+                "❌ Bot username aniqlanmadi."
+            )
+            return
 
-    count = get_referral_count(user.id)
+        # Har bir foydalanuvchi uchun alohida havola
+        link = f"https://t.me/{bot_info.username}?start={user.id}"
 
-    await update.message.reply_text(
-        "🔗 SIZNING SHAXSIY TAKLIF HAVOLANGIZ\n\n"
-        f"{link}\n\n"
-        f"👥 Taklif qilganlaringiz: {count}\n"
-        f"🎯 Maqsad: {REFERRAL_LIMIT} ta\n"
-        f"🎁 Sovg'a: {REWARD_AMOUNT:,} so'm"
-    )
+        count = get_referral_count(user.id)
 
+        share_link = (
+            "https://t.me/share/url?url=" + quote(link)
+        )
+
+        await update.message.reply_text(
+            "🟢 SHAXSIY TAKLIF HAVOLANGIZ\n"
+            "━━━━━━━━━━━━━━━━━━\n\n"
+            f"🔗 <code>{link}</code>\n\n"
+            f"👥 Taklif qilganlaringiz: {count}\n"
+            f"🎯 Maqsad: {REFERRAL_LIMIT} ta\n"
+            f"🎁 Sovg'a: {REWARD_AMOUNT:,} so'm\n\n"
+            "Havolangizni do'stlaringizga yuboring.\n"
+            "Yangi foydalanuvchi havola orqali botga kirsa, referalingiz hisoblanadi.",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([
+                [
+                    InlineKeyboardButton(
+                        "📤 HAVOLANI ULASHISH",
+                        url=share_link
+                    )
+                ]
+            ])
+        )
+
+    except Exception:
+        logger.exception("Referal havola xatosi")
+
+        await update.message.reply_text(
+            "❌ Havola yaratilmadi. Iltimos, qayta urinib ko'ring."
+        )
+
+
+# ================= REFERAL STATISTIKA =================
 
 async def referral_stats(update, context):
     user = update.effective_user
@@ -410,39 +456,75 @@ async def referral_stats(update, context):
 
     if status == "paid":
         reward_text = "✅ Sovg'a to'langan"
+
     elif status == "pending":
         reward_text = "⏳ Admin tasdig'ini kutmoqda"
+
     elif count >= REFERRAL_LIMIT:
         reward_text = "🎁 Sovg'a olish huquqi mavjud"
+
     else:
         reward_text = (
             f"Yana {REFERRAL_LIMIT - count} ta referal kerak"
         )
 
     await update.message.reply_text(
-        "👥 REFERAL STATISTIKASI\n\n"
-        f"Taklif qilganlaringiz: {count}\n"
-        f"Kerakli referal: {REFERRAL_LIMIT}\n"
-        f"Sovg'a: {REWARD_AMOUNT:,} so'm\n\n"
+        "👥 REFERAL STATISTIKASI\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        f"👥 Taklif qilganlaringiz: {count}\n"
+        f"🎯 Kerakli referal: {REFERRAL_LIMIT}\n"
+        f"💰 Sovg'a: {REWARD_AMOUNT:,} so'm\n\n"
         f"{reward_text}"
     )
 
 
+# ================= SOVG'A =================
+
 async def reward_info(update, context):
-    count = get_referral_count(update.effective_user.id)
-    status = get_reward_status(update.effective_user.id)
+    user = update.effective_user
+
+    count = get_referral_count(user.id)
+    status = get_reward_status(user.id)
+
+    if count >= REFERRAL_LIMIT and status == "none":
+        con = db()
+        cur = con.cursor()
+
+        cur.execute("""
+            UPDATE users
+            SET reward_status='pending'
+            WHERE user_id=? AND reward_status='none'
+        """, (user.id,))
+
+        created = cur.rowcount > 0
+
+        con.commit()
+        con.close()
+
+        if created:
+            status = "pending"
+            await notify_reward_admin(context, user.id)
+
+    if status == "paid":
+        reward_text = "✅ Sovg'angiz to'langan."
+
+    elif status == "pending":
+        reward_text = "⏳ Sovg'a so'rovingiz admin tasdig'ini kutmoqda."
+
+    elif count >= REFERRAL_LIMIT:
+        reward_text = "🎁 Sovg'a olish huquqiga egasiz."
+
+    else:
+        reward_text = (
+            f"Yana {REFERRAL_LIMIT - count} ta referal yig'ing."
+        )
 
     await update.message.reply_text(
-        "🎁 20 000 SO'M SOVG'A\n\n"
+        "🎁 20 000 SO'M SOVG'A\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
         f"👥 Referallaringiz: {count}/{REFERRAL_LIMIT}\n"
         f"💰 Sovg'a: {REWARD_AMOUNT:,} so'm\n\n"
-        + (
-            "✅ Sovg'a to'langan."
-            if status == "paid"
-            else "⏳ Admin tasdig'ini kutmoqda."
-            if status == "pending"
-            else "Sovg'a uchun referal yig'ing."
-        )
+        f"{reward_text}"
     )
 
 
@@ -488,25 +570,28 @@ async def admin_callback(update, context):
             try:
                 await context.bot.send_message(
                     target_id,
-                    "🎉 Tabriklaymiz!\n\n"
+                    "🎉 TABRIKLAYMIZ!\n\n"
                     "20 000 so'm sovg'angiz admin tomonidan "
                     "to'langan deb tasdiqlandi."
                 )
+
                 await query.message.reply_text(
                     "✅ Sovg'a to'langan deb belgilandi."
                 )
+
             except Exception:
                 await query.message.reply_text(
                     "Bazaga tasdiqlandi, lekin foydalanuvchiga "
                     "xabar yetkazilmadi."
                 )
+
         else:
             await query.message.reply_text(
                 "Bu sovg'a so'rovi topilmadi yoki avval tasdiqlangan."
             )
 
 
-# ================= ADMIN XABAR TARQATISH =================
+# ================= XABAR TARQATISH =================
 
 async def broadcast_message(update, context):
     message = update.message
@@ -556,14 +641,14 @@ async def contact_handler(update, context):
     user = update.effective_user
     contact = update.message.contact
 
-    if contact.user_id != user.id:
+    if contact.user_id and contact.user_id != user.id:
         await update.message.reply_text(
             "Iltimos, o'zingizning raqamingizni ulashing."
         )
         return
 
     if user.id != ADMIN_ID:
-        is_new, reward_user, _ = register_user(user)
+        register_user(user)
         save_profile(user)
 
     save_phone(user.id, contact.phone_number)
@@ -584,7 +669,7 @@ async def contact_handler(update, context):
         )
 
 
-# ================= OBUNACHIDAN ADMINGA =================
+# ================= ADMINGA XABAR =================
 
 async def send_to_admin(update, context):
     user = update.effective_user
@@ -680,7 +765,8 @@ async def cancel(update, context):
     context.user_data.clear()
 
     await update.message.reply_text(
-        "❌ Amal bekor qilindi."
+        "❌ Amal bekor qilindi.",
+        reply_markup=main_keyboard()
     )
 
 
@@ -693,7 +779,7 @@ async def message_handler(update, context):
     if not message:
         return
 
-    # ADMIN XABARLARI
+    # ADMIN
     if user.id == ADMIN_ID:
 
         if context.user_data.get("waiting_broadcast"):
@@ -740,20 +826,6 @@ async def message_handler(update, context):
 
     if text == "🎁 20 000 so'm sovg'a":
         await reward_info(update, context)
-        return
-
-    if text == "📱 Telefon raqamni ulashish":
-        await message.reply_text(
-            "Telefon raqamingizni pastdagi tugma orqali ulashing.",
-            reply_markup=ReplyKeyboardMarkup(
-                [[KeyboardButton(
-                    "📱 Telefon raqamni ulashish",
-                    request_contact=True
-                )]],
-                resize_keyboard=True,
-                one_time_keyboard=True
-            )
-        )
         return
 
     await message.reply_text(
